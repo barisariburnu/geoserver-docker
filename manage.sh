@@ -267,15 +267,15 @@ show_ecw_setup() {
 ECW (ERDAS Compressed Wavelet) Desteği
 ================================
 
-ECW desteği için GDAL ECW plugin gereklidir:
+Proje imajı, GDAL ile GeoServer'da ECW v2 dosyalarını okumayı destekler.
 
-1. GDAL ECW plugin'i yükleyin (lisans gerektirir)
-2. Dockerfile'ı özelleştirmeniz gerekebilir
-3. Alternatif: ECW dosyalarını GeoTIFF'e dönüştürün:
-   
-   gdal_translate -of GTiff input.ecw output.tif
+1. GeoServer imajını yeniden derleyip dağıtın.
+2. STABLE_EXTENSIONS içinde gdal-plugin bulunduğunu doğrulayın.
+3. Konteynerde gdalinfo --format ECW ve gdalinfo /dosya/yolu/goruntu.ecw çalıştırın.
+4. GeoServer'da Stores > Add new Store altında ECW'yi seçin.
 
-Not: ECW yerine açık kaynak alternatifler (GeoTIFF, JPEG2000) kullanmanız önerilir.
+SDK 3.3, ECW v3 dosyalarını açamaz. SDK lisansı ve kaynak adresi imajda
+/usr/share/doc/libecwj2/ dizinindedir.
 
 EOF
 }
