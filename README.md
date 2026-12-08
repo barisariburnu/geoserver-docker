@@ -13,80 +13,25 @@ Bu kurulum, yüksek performanslı, production-ready bir GeoServer ortamı sunar.
 - **Auto-restart**: Container çökmelerinde otomatik yeniden başlatma
 - **Health Check**: Container sağlık kontrolü
 
-## 📋 Gereksinimler
+## Gereksinimler ve kurulum
 
-- Ubuntu Server 20.04 veya üzeri
-- Docker 20.10+
-- Docker Compose 1.29+
-- En az 8GB RAM (16GB+ önerilir)
-- En az 50GB disk alanı
+Repo, digest ile sabitlenmiş GeoServer 2.28.6 taban imajını kullanır. Docker Engine ve Docker Compose eklentisi gerekir. Linux/amd64 üzerinde Oracle ve ECW desteği doğrulanmıştır. Açılışta otomatik başlatma için Linux sunucuda systemd kullanılır.
 
-## 🔧 Kurulum
+[Hızlı başlangıç](QUICKSTART.md) mevcut `docker-compose.yml`, `.env.example`, `manage.sh` ve `geoserver.service` dosyalarıyla kurulumu anlatır. GeoServer, varsayılan yerel adresi `http://127.0.0.1:8080/geoserver` üzerinden erişime açılır. Yönetici parolasını `.env` içinde belirleyin.
 
-### 1. Sistem Hazırlığı
+`GEOSERVER_DATA_ROOT` kalıcı verilerin host üzerindeki köküdür. Ayrı bir dosya sistemi kullanıyorsanız `GEOSERVER_DATA_MOUNT` alanına bağlama noktasını yazın. Yönetim betiği dizinleri oluşturmadan önce bağlama noktasını denetler. Docker imajlarının konumunu Docker Engine yönetir.
 
-```bash
-# Sistem güncellemesi
-sudo apt update && sudo apt upgrade -y
+## Dizinler
 
-# Docker kurulumu (eğer yoksa)
-curl -fsSL https://get.docker.com -o get-docker.sh
-sudo sh get-docker.sh
-sudo usermod -aG docker $USER
-
-# Docker Compose kurulumu
-sudo curl -L "https://github.com/docker/compose/releases/download/v2.20.0/docker-compose-$(uname -s)-$(uname -m)" -o /usr/local/bin/docker-compose
-sudo chmod +x /usr/local/bin/docker-compose
-
-# Logout/login yapın veya:
-newgrp docker
-```
-
-### 2. GeoServer Kurulumu
-
-```bash
-# Projeyi yerleştirin
-cd /opt  # veya istediğiniz dizin
-# Dosyaları buraya kopyalayın
-
-# İzinleri düzenleyin
-chmod +x manage.sh setenv.sh
-
-# İlk kurulum
-./manage.sh setup
-
-# GeoServer'ı başlatın
-./manage.sh start
-```
-
-### 3. İlk Erişim
-
-GeoServer başlatıldıktan sonra:
-
-- **Web Arayüzü**: http://sunucu-ip:8080/geoserver
-- **Nginx (Proxy)**: http://sunucu-ip
-- **Kullanıcı Adı**: admin
-- **Şifre**: geoserver
-
-**⚠️ ÖNEMLİ**: İlk girişte şifreyi mutlaka değiştirin!
-
-## 📁 Dizin Yapısı
-
-```
-geoserver-setup/
-├── docker-compose.yml          # Ana Docker Compose dosyası
-├── Dockerfile                  # Custom GeoServer image (Oracle JDBC desteği)
-├── nginx.conf                  # Nginx konfigürasyonu
-├── manage.sh                   # Yönetim script'i
-├── setenv.sh                   # JVM optimizasyon ayarları
-├── geoserver_data/            # GeoServer veri dizini (HOST ERİŞİMİ)
-├── postgres_data/             # PostgreSQL veri dizini
-├── gwc_cache/                 # GeoWebCache dizini
-├── logs/                      # GeoServer logları
-├── geoserver_extensions/      # Ek eklentiler
-├── gdal_data/                 # GDAL veri dosyaları
-└── ssl/                       # SSL sertifikaları (opsiyonel)
-```
+| Dosya veya dizin | İşlev |
+|---|---|
+| `docker-compose.yml`, `Dockerfile`, `manage.sh` | Uygulama, imaj ve yönetim komutları |
+| `.env` | Ortama özel değerler ve parolalar |
+| `${GEOSERVER_DATA_ROOT}/geoserver_data` | Katalog, stiller, güvenlik ayarları ve katalog içindeki rasterlar |
+| `${GEOSERVER_DATA_ROOT}/gwc_cache` | Tile cache, gridset tanımları ve disk kotası |
+| `${GEOSERVER_DATA_ROOT}/logs` | GeoServer uygulama logları |
+| `${GEOSERVER_DATA_ROOT}/postgres_data` | `local-db` profilinde yerel PostGIS verisi |
+| `${NGINX_SSL_DIR}` | Nginx HTTPS sertifika ve yönlendirme dosyaları |
 
 ## 🎯 Yönetim Komutları
 
@@ -106,7 +51,7 @@ geoserver-setup/
 # Durum kontrolü
 ./manage.sh status
 
-# Cache temizle
+# Katman önbelleğini güvenli temizlemek için talimatlar
 ./manage.sh clear-cache
 
 # Backup oluştur
@@ -158,25 +103,11 @@ Layer yapılandırmasında:
 
 ## 🗄️ PostgreSQL/PostGIS Kullanımı
 
-### Bağlantı Bilgileri (Container İçinden)
+### Bağlantı bilgileri
 
-```
-Host: postgis
-Port: 5432
-Database: geoserver
-Username: geoserver
-Password: geoserver  (ÖNEMLİ: Değiştirin!)
-```
+Mevcut bir PostGIS sunucusu kullanıyorsanız GeoServer Store ayarlarına sunucunun DNS adını, portunu, veritabanını ve bağlantı kullanıcı bilgilerini girin.
 
-### Bağlantı Bilgileri (Host'tan)
-
-```
-Host: localhost
-Port: 5432
-Database: geoserver
-Username: geoserver
-Password: geoserver
-```
+Compose içindeki yerel PostGIS için `.env` içinde `COMPOSE_PROFILES=local-db` ve `POSTGRES_PASSWORD` ayarlayın. GeoServer bağlantı adresi `postgis:5432` olur. Veritabanı ve kullanıcı adları `POSTGRES_DB` ve `POSTGRES_USER` alanlarından alınır.
 
 ### PostGIS Tablo Oluşturma Örneği
 
@@ -213,27 +144,15 @@ VALUES ('Ankara', ST_SetSRID(ST_MakePoint(32.8597, 39.9334), 4326));
 - Importer
 - GDAL/OGR
 
-### Ek Eklenti Yükleme
+### Ek eklenti ve Oracle desteği
 
-1. GeoServer eklentisini indirin (sürüm uyumluluğuna dikkat!)
-2. JAR dosyalarını `geoserver_extensions/` dizinine kopyalayın
-3. GeoServer'ı yeniden başlatın:
-   ```bash
-   ./manage.sh restart
-   ```
+`STABLE_EXTENSIONS` ile etkin eklentileri belirleyin. GeoServer eklentilerinin imajdaki GeoServer sürümüyle eşleşmesi gerekir.
 
-### Oracle Eklentisi Kurulumu
-
-Oracle JDBC driver'ları (`ojdbc8`, `orai18n`) **Dockerfile içinde Maven Central'dan otomatik indirilir**. Manuel JAR indirmeye gerek yoktur.
-
-#### 1. Docker Image Oluşturma
+`ojdbc17` taban imajdaki Oracle eklentisiyle gelir. Dockerfile, `orai18n` kitaplığını Maven Central'dan indirir. İmajı yeniden derlemek gerekiyorsa:
 
 ```bash
-# Image'ı oluşturun (Oracle JARs otomatik indirilir)
 ./manage.sh rebuild
-
-# Farklı JDBC sürümü kullanmak için:
-docker compose build --build-arg ORACLE_JDBC_VERSION=21.9.0.0 geoserver
+./manage.sh start
 ```
 
 #### 2. Doğrulama
@@ -282,7 +201,7 @@ Web arayüzünden: **Settings** → **Global**
 
 - **Number of decimals**: 6
 - **Character Set**: UTF-8
-- **Proxy Base URL**: http://your-domain.com/geoserver
+- **Proxy Base URL**: https://maps.example.org/geoserver
 - **Logging Profile**: PRODUCTION_LOGGING.xml
 - **Enable Global Services**: Sadece gerekli servisleri aktifleştirin
 
@@ -350,75 +269,23 @@ docker logs -f geoserver
 tail -f logs/geoserver.log
 ```
 
-## 🔒 Güvenlik
+## Güvenlik
 
-### 1. Şifreleri Değiştirin
-
-```bash
-# docker-compose.yml içinde değiştirin:
-# GEOSERVER_ADMIN_PASSWORD: "güçlü-şifre"
-# POSTGRES_PASSWORD: "güçlü-şifre"
-```
-
-### 2. Firewall Ayarları
-
-```bash
-# Sadece gerekli portları açın
-sudo ufw allow 80/tcp      # HTTP
-sudo ufw allow 443/tcp     # HTTPS
-sudo ufw enable
-```
-
-### 3. SSL Sertifikası
-
-```bash
-# Let's Encrypt ile:
-sudo apt install certbot
-
-sudo certbot certonly --standalone -d your-domain.com
-
-# Sertifikaları kopyalayın
-sudo cp /etc/letsencrypt/live/your-domain.com/fullchain.pem ssl/cert.pem
-sudo cp /etc/letsencrypt/live/your-domain.com/privkey.pem ssl/key.pem
-
-# nginx.conf içindeki HTTPS bloğunu aktifleştirin
-# Container'ı yeniden başlatın
-```
-
-### 4. Rate Limiting
-
-Nginx konfigürasyonunda:
-
-```nginx
-limit_req_zone $binary_remote_addr zone=geoserver_limit:10m rate=100r/s;
-```
-
-İhtiyacınıza göre ayarlayın.
+- Parolaları `.env` içinde, sertifika ve özel anahtarları Nginx’e ayırdığınız dizinde saklayın. Bu dosyaların erişimini kısıtlayın.
+- GeoServer doğrudan portunu yerel adreste bırakın. Nginx HTTPS ayarı ve alan adı için [hızlı başlangıcı](QUICKSTART.md#https-ve-sunucu-açılışı) izleyin.
+- GeoServer imajını güncellerken kullanımda olan eklentilerle örnek katman isteklerini test edin. [GeoServer güvenlik duyuruları](https://geoserver.org/blog/)
 
 ## 🔄 Backup ve Restore
 
-### Backup
+GeoServer kataloğuna yazan işleri duraklatın. Yerel PostGIS kullanıyorsanız tutarlı bir mantıksal yedek alınabilmesi için veritabanı çalışır durumda kalsın.
 
 ```bash
-# Otomatik backup
 ./manage.sh backup
-
-# Manuel backup
-tar -czf geoserver_backup.tar.gz geoserver_data postgres_data
 ```
 
-### Restore
+Arşiv, veri kökündeki `backups/` dizinine yazılır. Kataloğu, mevcut GeoWebCache gridset ve kota XML dosyalarını ve varsa yerel PostGIS’in `pg_dump` çıktısını içerir. Harici veritabanlarını kendi yedekleme yöntemleriyle, TLS dosyalarını ve katalog dışında bağlı rasterları ayrı olarak yedekleyin. Arşivi sunucu dışında da saklayın.
 
-```bash
-# GeoServer'ı durdurun
-./manage.sh stop
-
-# Backup'ı geri yükleyin
-tar -xzf geoserver_backup.tar.gz
-
-# GeoServer'ı başlatın
-./manage.sh start
-```
+Geri yüklemeyi test ortamında prova edin. Arşiv içeriğini `tar -tzf` ile inceleyin ve ayrı bir hazırlık dizinine çıkarın. Hedef GeoServer’ı durdurun, katalog ve GeoWebCache yapılandırmasını ilgili host dizinlerine yerleştirin ve `./manage.sh setup` ile etiketleri denetleyin. Yerel veritabanı yedeği varsa boş hedef veritabanına `pg_restore` ile geri yükleyin. `./manage.sh start` sonrasında örnek harita ve veri isteklerini kontrol edin.
 
 ## 📝 WMS/WFS Örnek İstekler
 

@@ -1,157 +1,80 @@
-# GeoServer - Hızlı Başlangıç Rehberi
+# GeoServer Hızlı Başlangıç
 
-## 🚀 5 Dakikada Kurulum
+Linux üzerinde Docker Engine ve Docker Compose eklentisini kurun. Komutlarda `docker compose` kullanılır. [Docker kurulum kılavuzu](https://docs.docker.com/engine/install/)
 
-### 1. Ön Gereksinimler
+## 1. Mevcut Compose projesini hazırlayın
 
 ```bash
-# Docker ve Docker Compose kurulu mu kontrol edin
-docker --version
-docker-compose --version
-
-# Eğer kurulu değilse:
-curl -fsSL https://get.docker.com -o get-docker.sh
-sudo sh get-docker.sh
-sudo usermod -aG docker $USER
-newgrp docker
+git clone https://github.com/barisariburnu/geoserver-docker.git
+cd geoserver-docker
+umask 077
+cp -n .env.example .env
 ```
 
-### 2. Dosyaları Yerleştirin
+`.env` içinde `GEOSERVER_ADMIN_PASSWORD` alanına güçlü, benzersiz bir parola girin. Veri dosyalarını ayrı birime koyacaksanız önce birimi bağlayın, sonra `.env` içinde bu iki değeri girin. Aşağıdaki yollar örnektir.
 
-```bash
-# Tüm dosyaları /opt/geoserver-setup dizinine kopyalayın
-cd /opt/geoserver-setup
-
-# Executable izinleri verin
-chmod +x manage.sh optimize_tiff.sh setenv.sh
+```dotenv
+GEOSERVER_DATA_MOUNT=/srv
+GEOSERVER_DATA_ROOT=/srv/geoserver
 ```
 
-### 3. Konfigürasyon
+Harici bir PostGIS kullanıyorsanız `COMPOSE_PROFILES` alanını boş bırakın. Yerel PostGIS için `COMPOSE_PROFILES=local-db` ayarlayın ve `POSTGRES_PASSWORD` girin. Yerel veritabanına GeoServer içinden `postgis:5432` ile bağlanılır.
+
+## 2. Başlatın ve doğrulayın
 
 ```bash
-# .env dosyası oluşturun
-cp .env.example .env
-
-# Şifreleri düzenleyin (ÖNEMLİ!)
-nano .env
-```
-
-Değiştirmeniz gerekenler:
-- `GEOSERVER_ADMIN_PASSWORD`
-- `POSTGRES_PASSWORD`
-
-### 4. Başlatın!
-
-```bash
-# İlk kurulum
 ./manage.sh setup
-
-# GeoServer'ı başlatın
 ./manage.sh start
-
-# Logları takip edin
-./manage.sh logs
+./manage.sh verify-oracle
+docker compose exec -T geoserver gdalinfo --format ECW
 ```
 
-### 5. Erişim
+`setup` veri yollarını hazırlar. SELinux kullanılıyorsa uygulama dizinlerini etiketler ve gerekirse `sudo` ister. Rocky Linux üzerinde `semanage` için `policycoreutils-python-utils` paketini yükleyin. Harici `NGINX_SSL_DIR` kullanılıyorsa yalnızca Nginx’e ayırdığınız dizini etiketleyin. SELinux `Enforcing` modunda kalabilir.
 
-**3-5 dakika bekleyin** (ilk başlatma biraz zaman alır)
+`start` sağlık kontrolünü bekler. İlk imaj derlemesi, ECW ve GDAL kaynaklarını indirdiği için daha uzun sürebilir. Kendi registry’nizde önceden doğruladığınız bir imaj varsa `.env` içinde `GEOSERVER_IMAGE` tanımlayın, `docker compose pull geoserver` çalıştırın ve `./manage.sh start --no-build` kullanın.
 
-- **GeoServer**: http://your-server:8080/geoserver
-- **Kullanıcı**: admin
-- **Şifre**: .env dosyasında belirlediğiniz şifre
-
-## 📊 İlk Adımlar
-
-### PostGIS Store Ekleme
-
-1. **Data** → **Stores** → **Add new Store** → **PostGIS**
-2. Bağlantı bilgileri:
-   ```
-   Host: postgis
-   Port: 5432
-   Database: geoserver
-   User: geoserver
-   Password: .env dosyasındaki şifre
-   ```
-
-### TIFF Layer Ekleme
-
-1. TIFF dosyanızı optimize edin:
-   ```bash
-   ./optimize_tiff.sh /path/to/large.tif /path/to/optimized.tif
-   ```
-
-2. Optimized TIFF'i `geoserver_data/data/` dizinine kopyalayın
-
-3. **Data** → **Stores** → **Add new Store** → **GeoTIFF**
-4. **Connection Parameters**:
-   - URL: `file:data/optimized.tif`
-   - Use JAI ImageRead: ✓
-
-### GeoWebCache Etkinleştirme
-
-1. Layer'ı seçin → **Tile Caching** sekmesi
-2. **Create a cached layer for this layer**: ✓
-3. Gridsets seçin (EPSG:4326, EPSG:3857)
-4. **Save**
-
-## 🔧 Sık Kullanılan Komutlar
+GeoServer arayüzü varsayılan ayarlarla `http://127.0.0.1:8080/geoserver` adresinde açılır. Kullanıcı adı ve parola `.env` dosyasından alınır. Basit servis testi için aşağıdaki komut WMS yeteneklerini XML olarak döndürür:
 
 ```bash
-# Durum kontrolü
-./manage.sh status
-
-# Yeniden başlat
-./manage.sh restart
-
-# Logları görüntüle
-./manage.sh logs
-
-# Cache temizle
-./manage.sh clear-cache
-
-# Backup oluştur
-./manage.sh backup
-
-# Performans ipuçları
-./manage.sh performance
+curl -fsS 'http://127.0.0.1:8080/geoserver/ows?service=WMS&version=1.3.0&request=GetCapabilities'
 ```
 
-## ⚡ Performans Kontrol Listesi
+## HTTPS ve sunucu açılışı
 
-- [ ] JVM memory ayarları yapıldı (docker-compose.yml)
-- [ ] TIFF dosyaları COG formatına çevrildi
-- [ ] GeoWebCache etkinleştirildi
-- [ ] Nginx cache ayarları kontrol edildi
-- [ ] PostGIS indeksleri oluşturuldu
-- [ ] Firewall kuralları ayarlandı
-- [ ] SSL sertifikası yüklendi (production için)
+Mevcut Nginx yapılandırması `NGINX_SSL_DIR` altındaki `ingress/*.conf` dosyalarını yükler. HTTPS sanal sunucusunu burada tanımlayın. Sertifika zincirini ve özel anahtarı erişimi kısıtlı bu alana yerleştirin. Örnek bir `ingress/geoserver.conf` dosyası:
 
-## 🆘 Sorun mu var?
+```nginx
+server {
+    listen 443 ssl;
+    server_name maps.example.org;
+    ssl_certificate /etc/nginx/ssl/fullchain.pem;
+    ssl_certificate_key /etc/nginx/ssl/privkey.pem;
+
+    location /geoserver/ {
+        proxy_pass http://geoserver:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $remote_addr;
+    }
+}
+```
+
+`.env` içinde `GEOSERVER_JAVA_OPTIONS=-DPROXY_BASE_URL=https://maps.example.org/geoserver` ve `GEOSERVER_CSRF_WHITELIST=maps.example.org` değerlerini kendi alan adınızla düzenleyin. GeoServer’ın doğrudan portunu yerel adreste tutun. HTTPS kontrolünden sonra `NGINX_BIND_ADDRESS` ile Nginx’in istemcilere hizmet vereceği IP’yi seçin. HTTP erişimi de gerekiyorsa `NGINX_HTTP_BIND_ADDRESS` değerini ayrıca ayarlayın.
 
 ```bash
-# Container çalışıyor mu?
-docker ps
-
-# Son 100 log satırı
-docker logs --tail 100 geoserver
-
-# Sistem kaynakları
-docker stats
-
-# Port dinleniyor mu?
-sudo netstat -tulpn | grep 8080
+./manage.sh start --no-build
+docker compose exec -T nginx nginx -t
+docker compose exec -T nginx nginx -s reload
 ```
 
-## 📚 Sonraki Adımlar
+Repo `/opt/geoserver` altında ve imajlar hazırsa, mevcut `geoserver.service` dosyasını kullanarak açılışta başlatabilirsiniz:
 
-1. **README.md** dosyasını okuyun (detaylı bilgi)
-2. GeoServer güvenlik ayarlarını yapın
-3. Monitoring kurulumunu yapın (opsiyonel)
-4. Sistemik backup planı oluşturun
-5. Performans testleri yapın
+```bash
+sudo install -m 0644 geoserver.service /etc/systemd/system/geoserver.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now geoserver.service
+```
 
----
+Docker’ın yeniden başlatma ilkesi ile ayrı veri birimi kullanıyorsanız, Docker servisinin o birime bağımlılığını bir systemd drop-in dosyasında `RequiresMountsFor=/srv` ile tanımlayın. `/srv` yerine gerçek bağlama noktanızı yazın.
 
-**İyi çalışmalar!** 🗺️
+Geçiş yapıyorsanız eski kataloğu, rasterları ve GeoWebCache gridset/kota XML dosyalarını taşıyın. DNS veya istemci erişimini değiştirmeden önce HTTPS, WMS, WFS ve WMTS’yi, örnek bir raster haritasını ve kullanılan Oracle/PostGIS katmanlarından gerçek birer sorguyu doğrulayın. [Yedek ve geri yükleme](README.md#-backup-ve-restore)

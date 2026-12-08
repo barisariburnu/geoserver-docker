@@ -11,9 +11,17 @@ backups/
 ssl/*.pem
 ssl/*.key
 ssl/*.crt
+ssl/ingress/
+*.pfx
+*.p12
+*.pem
+*.key
+*.dump
 
 # Environment dosyaları
 .env
+.env.*
+!.env.example
 
 # Docker
 .docker/

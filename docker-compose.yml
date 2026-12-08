@@ -3,26 +3,29 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: geoserver-oracle:2.28.2
+    image: "${GEOSERVER_IMAGE:-geoserver-oracle:2.28.6}"
     container_name: geoserver
     restart: unless-stopped
     ports:
-      - "${GEOSERVER_PORT:-8080}:8080"
+      - "${GEOSERVER_BIND_ADDRESS:-127.0.0.1}:${GEOSERVER_PORT:-8080}:8080"
     environment:
       # JVM Optimizasyonları
       INITIAL_MEMORY: "${INITIAL_MEMORY:-4G}"
       MAXIMUM_MEMORY: "${MAXIMUM_MEMORY:-8G}"
 
       # GeoServer Performans Ayarları
-      GEOSERVER_ADMIN_PASSWORD: "${GEOSERVER_ADMIN_PASSWORD:-geoserver}"
+      GEOSERVER_ADMIN_PASSWORD: "${GEOSERVER_ADMIN_PASSWORD:?set GEOSERVER_ADMIN_PASSWORD in .env}"
       GEOSERVER_ADMIN_USER: "${GEOSERVER_ADMIN_USER:-admin}"
+      SAMPLE_DATA: "false"
+      JAVA_TOOL_OPTIONS: "-XX:-UseBASE64Intrinsics ${GEOSERVER_JAVA_OPTIONS:-}"
 
       # Cache Optimizasyonları
       GEOWEBCACHE_CACHE_DIR: "/opt/geoserver/data_dir/gwc"
       TILE_CACHE_DIR: "${TILE_CACHE_DIR:-/opt/geoserver/data_dir/gwc}"
+      DISK_QUOTA_SIZE: "${DISK_QUOTA_SIZE:-50}"
 
       # GeoTIFF Optimizasyonları
-      ENABLE_JSONP: "true"
+      ENABLE_JSONP: "${GEOSERVER_ENABLE_JSONP:-false}"
       MAX_FILTER_RULES: "20"
       OPTIMIZE_LINE_WIDTH: "false"
 
@@ -39,8 +42,8 @@ services:
       # Coverage Access (TIFF için önemli)
       IMAGEIO_CACHE_MEMORY_THRESHOLD: "0.75"
 
-      # CORS Ayarları
-      GEOSERVER_CSRF_DISABLED: "true"
+      GEOSERVER_CSRF_DISABLED: "false"
+      GEOSERVER_CSRF_WHITELIST: "${GEOSERVER_CSRF_WHITELIST:-}"
 
       # Eklentiler için ortam değişkenleri
       STABLE_EXTENSIONS: "${STABLE_EXTENSIONS:-vectortiles-plugin,charts-plugin,css-plugin,mbstyle-plugin,wps-plugin,importer-plugin,gdal-plugin,oracle-plugin}"
@@ -56,73 +59,96 @@ services:
       TZ: "${TZ:-Europe/Istanbul}"
 
     volumes:
-      # Data dizini - Host üzerinden erişilebilir
-      - ./geoserver_data:/opt/geoserver/data_dir
-
-      # GeoWebCache dizini
-      - ./gwc_cache:/opt/geoserver/data_dir/gwc
-
-      # Ek eklentiler için
-      - ./geoserver_extensions:/opt/geoserver/webapps/geoserver/WEB-INF/lib/extensions
-
-      # Loglama
-      - ./logs:/opt/geoserver/data_dir/logs
-
-      # GDAL veri dosyaları
-      - ./gdal_data:/usr/share/gdal
+      - type: bind
+        source: ${GEOSERVER_DATA_ROOT:-.}/geoserver_data
+        target: /opt/geoserver/data_dir
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${GEOSERVER_DATA_ROOT:-.}/gwc_cache
+        target: /opt/geoserver/data_dir/gwc
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${GEOSERVER_DATA_ROOT:-.}/logs
+        target: /opt/geoserver/data_dir/logs
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${GEOSERVER_DATA_ROOT:-.}/geoserver_extensions
+        target: /opt/geoserver/webapps/geoserver/WEB-INF/lib/extensions
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${GEOSERVER_DATA_ROOT:-.}/gdal_data
+        target: /opt/geoserver/custom-gdal
+        read_only: true
+        bind: {create_host_path: false}
 
     healthcheck:
-      test: [ "CMD-SHELL", "curl -f http://localhost:8080/geoserver/web/ || exit 1" ]
-      interval: 30s
+      test: [CMD, curl, -fsS, -o, /dev/null, 'http://127.0.0.1:8080/geoserver/web/']
+      interval: 15s
       timeout: 10s
-      retries: 5
-      start_period: 60s
+      retries: 8
+      start_period: 90s
+
+    logging: &rotated-logs
+      driver: local
+      options:
+        max-size: "20m"
+        max-file: "5"
 
     networks:
       - geoserver-network
 
   # PostgreSQL/PostGIS (Opsiyonel ama önerilen)
   postgis:
+    profiles: [local-db]
     image: postgis/postgis:16-3.5
     container_name: postgis
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-geoserver}
       POSTGRES_USER: ${POSTGRES_USER:-geoserver}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-geoserver}
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-}"
       POSTGRES_MULTIPLE_EXTENSIONS: postgis,hstore,postgis_topology,postgis_raster
       PGDATA: /var/lib/postgresql/data/pgdata
     volumes:
-      - ./postgres_data:/var/lib/postgresql/data
+      - type: bind
+        source: ${GEOSERVER_DATA_ROOT:-.}/postgres_data
+        target: /var/lib/postgresql/data
+        bind: {create_host_path: false}
     networks:
       - geoserver-network
     healthcheck:
-      test: [ "CMD-SHELL", "pg_isready -U geoserver" ]
+      test: [CMD-SHELL, 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
       interval: 10s
       timeout: 5s
       retries: 5
+    logging: *rotated-logs
 
   # Nginx Reverse Proxy (Opsiyonel - Production için önerilen)
   nginx:
-    image: nginx:alpine
+    image: nginx:stable-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
     container_name: geoserver-nginx
     restart: unless-stopped
     ports:
-      - "${NGINX_HTTP_PORT:-80}:80"
-      - "${NGINX_HTTPS_PORT:-443}:443"
+      - "${NGINX_HTTP_BIND_ADDRESS:-127.0.0.1}:${NGINX_HTTP_PORT:-80}:80"
+      - "${NGINX_BIND_ADDRESS:-127.0.0.1}:${NGINX_HTTPS_PORT:-443}:443"
     volumes:
-      - ./nginx.conf:/etc/nginx/nginx.conf:ro
-      - ./ssl:/etc/nginx/ssl:ro
+      - type: bind
+        source: ./nginx.conf
+        target: /etc/nginx/nginx.conf
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${NGINX_SSL_DIR:-./ssl}
+        target: /etc/nginx/ssl
+        read_only: true
+        bind: {create_host_path: false}
     depends_on:
-      - geoserver
+      geoserver:
+        condition: service_healthy
+    logging: *rotated-logs
     networks:
       - geoserver-network
 
 networks:
   geoserver-network:
     driver: bridge
-
-volumes:
-  geoserver_data:
-  postgres_data:
-  gwc_cache:

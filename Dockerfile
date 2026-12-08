@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-ARG GEOSERVER_BASE=kartoza/geoserver:2.28.2@sha256:2392747e3c3477836d10b2cb806577b8a62612a58244fbc7d11ed45cdd9ce27c
+ARG GEOSERVER_BASE=kartoza/geoserver:2.28.6@sha256:491c2fcda3f1edf151d9a27da52020dd18489eef0dc24c34c77e794fc0551e6e
 ARG GDAL_VERSION=3.8.4
 
 FROM ${GEOSERVER_BASE} AS ecw-builder
@@ -13,7 +13,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 RUN <<'EOF'
 set -eu
-curl -fsSL --retry 3 "$ECW_SOURCE_URL" -o /tmp/libecwj2.zip
+curl -fsSL --retry 3 --connect-timeout 15 --max-time 240 "$ECW_SOURCE_URL" -o /tmp/libecwj2.zip
 printf '%s  /tmp/libecwj2.zip\n' "$ECW_SOURCE_SHA256" | sha256sum -c -
 unzip -q /tmp/libecwj2.zip -d /tmp
 cd /tmp/libecwj2-3.3
@@ -39,7 +39,7 @@ ARG GDAL_SOURCE_SHA256=0c53ced95d29474236487202709b49015854f8e02e35e44ed0f4f4e12
 RUN <<'EOF'
 set -eu
 test "$(gdalinfo --version | cut -d ' ' -f2 | tr -d ',')" = "$GDAL_VERSION"
-curl -fsSL --retry 3 "https://download.osgeo.org/gdal/${GDAL_VERSION}/gdal-${GDAL_VERSION}.tar.xz" \
+curl -fsSL --retry 3 --connect-timeout 15 --max-time 180 "https://download.osgeo.org/gdal/${GDAL_VERSION}/gdal-${GDAL_VERSION}.tar.xz" \
     -o /tmp/gdal.tar.xz
 printf '%s  /tmp/gdal.tar.xz\n' "$GDAL_SOURCE_SHA256" | sha256sum -c -
 tar -xJf /tmp/gdal.tar.xz -C /tmp
@@ -62,11 +62,11 @@ LABEL maintainer="barisariburnu"
 LABEL description="GeoServer with Oracle Spatial/Locator and GDAL ECW support"
 
 # Oracle i18n desteğini ekle (WE8ISO8859P9 gibi karakter setleri için gerekli)
-# Not: ojdbc17 zaten base image'da mevcut (v23.7.0.25.01)
+# ojdbc17, taban imajdaki Oracle eklentisiyle sağlanır.
 ARG ORACLE_NLS_VERSION=23.7.0.25.01
 ARG GEOSERVER_LIB_DIR=/usr/local/tomcat/webapps/geoserver/WEB-INF/lib
 
-RUN curl -fSL -o ${GEOSERVER_LIB_DIR}/orai18n-${ORACLE_NLS_VERSION}.jar \
+RUN curl -fsSL --retry 3 --connect-timeout 15 --max-time 90 -o ${GEOSERVER_LIB_DIR}/orai18n-${ORACLE_NLS_VERSION}.jar \
     "https://repo1.maven.org/maven2/com/oracle/database/nls/orai18n/${ORACLE_NLS_VERSION}/orai18n-${ORACLE_NLS_VERSION}.jar"
 
 COPY --from=ecw-builder /out/ /

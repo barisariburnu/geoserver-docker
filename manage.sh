@@ -26,33 +26,64 @@ print_error() {
     echo -e "${RED}[ERROR]${NC} $1"
 }
 
+read_compose_paths() {
+    local settings mount
+    settings=$(docker compose config --environment)
+    DATA_ROOT=$(sed -n 's/^GEOSERVER_DATA_ROOT=//p' <<< "$settings")
+    DATA_ROOT=$(realpath -m -- "${DATA_ROOT:-.}")
+    SSL_DIR=$(sed -n 's/^NGINX_SSL_DIR=//p' <<< "$settings")
+    SSL_DIR=$(realpath -m -- "${SSL_DIR:-./ssl}")
+    mount=$(sed -n 's/^GEOSERVER_DATA_MOUNT=//p' <<< "$settings")
+
+    if [[ -n $mount ]]; then
+        mount=$(realpath -m -- "$mount")
+        if ! mountpoint -q -- "$mount" || [[ $DATA_ROOT != "$mount" && $DATA_ROOT != "${mount%/}/"* ]]; then
+            print_error "Veri yolu beklenen bağlı dosya sisteminde değil: $DATA_ROOT ($mount)"
+            return 1
+        fi
+    fi
+}
+
+# Uygulamaya ait dizinleri kalıcı olarak etiketle. Özel TLS yollarını yöneticisi etiketler.
+label_container_paths() {
+    command -v getenforce >/dev/null && [[ $(getenforce) != Disabled ]] || return 0
+
+    if ! command -v semanage >/dev/null || ! command -v restorecon >/dev/null; then
+        print_error "SELinux için semanage ve restorecon kurun (RHEL tabanlı sistemlerde policycoreutils-python-utils)."
+        return 1
+    fi
+
+    local path rule
+    local -a administrator=() paths=("$DATA_ROOT"/{geoserver_data,postgres_data,gwc_cache,logs,geoserver_extensions,gdal_data} "$SCRIPT_DIR/nginx.conf")
+    if (( EUID != 0 )); then administrator=(sudo); fi
+    if [[ $SSL_DIR == "$SCRIPT_DIR/ssl" || $SSL_DIR == "$DATA_ROOT/ssl" ]]; then
+        paths+=("$SSL_DIR")
+    fi
+    for path in "${paths[@]}"; do
+        if [[ -L $path ]]; then
+            print_error "SELinux etiketi için ayrılmış gerçek bir yol kullanın: $path"
+            return 1
+        fi
+        rule=$(printf '%s' "$path" | sed 's/[][\\.^$*+?(){}|]/\\&/g')
+        if [[ -d $path ]]; then rule+='(/.*)?'; fi
+        "${administrator[@]}" semanage fcontext -a -t container_file_t "$rule"
+        "${administrator[@]}" restorecon -R -- "$path"
+    done
+}
+
 # Gerekli dizinleri oluştur
 setup_directories() {
-    print_info "Dizinler oluşturuluyor..."
-    
-    mkdir -p geoserver_data
-    mkdir -p postgres_data
-    mkdir -p gwc_cache
-    mkdir -p logs
-    mkdir -p geoserver_extensions
-    mkdir -p gdal_data
-    mkdir -p ssl
-    
-    # Setenv.sh için executable yetkisi
-    chmod +x setenv.sh 2>/dev/null || true
-    
-    print_info "Dizinler başarıyla oluşturuldu!"
+    read_compose_paths
+    mkdir -p -- "$DATA_ROOT"/{geoserver_data,postgres_data,gwc_cache,logs,geoserver_extensions,gdal_data} "$SSL_DIR"
 }
 
 # GeoServer başlat
 start_geoserver() {
     print_info "GeoServer başlatılıyor..."
-    docker compose up -d
+    docker compose up -d --wait --wait-timeout 300 "$@"
     
     print_info "GeoServer başlatıldı. Loglara bakmak için: docker compose logs -f geoserver"
-    print_info "GeoServer web arayüzü: http://localhost:8080/geoserver"
-    print_info "Varsayılan kullanıcı adı: admin"
-    print_info "Varsayılan şifre: geoserver (ÖNEMLİ: Değiştirin!)"
+    print_info "GeoServer portu: $(docker compose port geoserver 8080)"
 }
 
 # GeoServer durdur
@@ -66,6 +97,7 @@ stop_geoserver() {
 restart_geoserver() {
     print_info "GeoServer yeniden başlatılıyor..."
     docker compose restart
+    docker compose up -d --wait --wait-timeout 300
     print_info "GeoServer yeniden başlatıldı!"
 }
 
@@ -81,34 +113,37 @@ status_geoserver() {
 
 # Cache temizle
 clear_cache() {
-    print_warning "GeoWebCache temizleniyor..."
-    
-    if [ -d "gwc_cache" ]; then
-        read -p "GeoWebCache cache'i temizlensin mi? (y/n) " -n 1 -r
-        echo
-        if [[ $REPLY =~ ^[Yy]$ ]]; then
-            rm -rf gwc_cache/*
-            print_info "Cache temizlendi!"
-        fi
-    fi
+    print_info "Tile Layers > Seed/Truncate ile seçtiğiniz katmanın önbelleğini temizleyin."
+    print_info "gwc_cache dizini gridset ve kota ayarlarını da içerir."
 }
 
 # Backup oluştur
-backup_data() {
-    BACKUP_DIR="backups"
-    BACKUP_NAME="geoserver_backup_$(date +%Y%m%d_%H%M%S).tar.gz"
-    
-    print_info "Backup oluşturuluyor..."
-    
-    mkdir -p "$BACKUP_DIR"
-    
-    tar -czf "$BACKUP_DIR/$BACKUP_NAME" \
-        geoserver_data \
-        postgres_data \
-        2>/dev/null || true
-    
-    print_info "Backup oluşturuldu: $BACKUP_DIR/$BACKUP_NAME"
-}
+backup_data() (
+    set -e
+    umask 077
+    read_compose_paths
+    local backup_dir="$DATA_ROOT/backups" staging archive postgis file
+    local -a entries=(-C "$DATA_ROOT" geoserver_data)
+    mkdir -p -- "$backup_dir"
+    staging=$(mktemp -d "$backup_dir/.backup.XXXXXXXX")
+    trap 'rm -f -- "$staging/postgis.dump" "$staging/archive.tar.gz"; rmdir -- "$staging"' EXIT
+    archive="$backup_dir/geoserver_backup_$(date +%Y%m%d_%H%M%S)_${staging##*.}.tar.gz"
+
+    postgis=$(docker compose --profile local-db ps --status running --quiet postgis)
+    if [[ -n $postgis ]]; then
+        docker exec "$postgis" sh -ec 'exec pg_dump --format=custom -U "$POSTGRES_USER" -d "$POSTGRES_DB"' > "$staging/postgis.dump"
+        entries+=(-C "$staging" postgis.dump)
+    elif [[ -s $DATA_ROOT/postgres_data/pgdata/PG_VERSION ]]; then
+        print_warning "Yerel PostGIS duruyor. Mantıksal veritabanı yedeği için PostGIS'i başlatıp yeniden deneyin."
+        return 1
+    fi
+    for file in gwc_cache/geowebcache.xml gwc_cache/geowebcache-diskquota.xml; do
+        if [[ -f $DATA_ROOT/$file ]]; then entries+=(-C "$DATA_ROOT" "$file"); fi
+    done
+    tar --exclude=geoserver_data/gwc --exclude=geoserver_data/logs -czf "$staging/archive.tar.gz" "${entries[@]}"
+    mv -- "$staging/archive.tar.gz" "$archive"
+    print_info "Yedek oluşturuldu: $archive"
+)
 
 # Extension yükle
 install_extension() {
@@ -125,19 +160,20 @@ install_extension() {
 
 # Sistem bilgilerini göster
 show_info() {
+    read_compose_paths
     print_info "GeoServer Sistem Bilgileri"
     echo "================================"
-    echo "GeoServer Data Dizini: $(pwd)/geoserver_data"
-    echo "PostgreSQL Data Dizini: $(pwd)/postgres_data"
-    echo "GeoWebCache Dizini: $(pwd)/gwc_cache"
-    echo "Loglar: $(pwd)/logs"
-    echo "Extensions: $(pwd)/geoserver_extensions"
+    echo "GeoServer Data Dizini: $DATA_ROOT/geoserver_data"
+    echo "PostgreSQL Data Dizini: $DATA_ROOT/postgres_data"
+    echo "GeoWebCache Dizini: $DATA_ROOT/gwc_cache"
+    echo "Loglar: $DATA_ROOT/logs"
+    echo "Extensions: $DATA_ROOT/geoserver_extensions"
     echo ""
     echo "Container Durumu:"
     docker compose ps
     echo ""
     echo "Disk Kullanımı:"
-    du -sh geoserver_data postgres_data gwc_cache 2>/dev/null || echo "Henüz veri yok"
+    du -sh -- "$DATA_ROOT"/{geoserver_data,postgres_data,gwc_cache} 2>/dev/null || echo "Henüz veri yok"
 }
 
 # Performans ayarlarını göster
@@ -185,8 +221,8 @@ show_oracle_setup() {
 Oracle Desteği
 ================================
 
-Oracle JDBC driver'ları (ojdbc8, orai18n) Dockerfile içinde
-Maven Central'dan otomatik olarak indirilir.
+ojdbc17 taban imajdaki Oracle eklentisiyle gelir.
+Dockerfile, orai18n kitaplığını Maven Central'dan indirir.
 
 ADIM 1: Docker Image Oluşturma
 -----------------------------------
@@ -212,52 +248,32 @@ ADIM 4: Oracle Store Ekleme
     user:     Kullanıcı adı
     passwd:   Şifre
 
-  JDBC driver sürümünü değiştirmek için:
-    docker compose build --build-arg ORACLE_JDBC_VERSION=21.9.0.0 geoserver
+  orai18n sürümünü değiştirmek için Dockerfile'daki ORACLE_NLS_VERSION
+  ayarını kullanın ve sürüm uyumluluğunu kontrol edin.
 
 EOF
 }
 
 # Oracle kurulumunu doğrula
 verify_oracle() {
-    print_info "Oracle kurulumu doğrulanıyor..."
-    echo ""
-
-    # Container içi kontrol
-    if docker ps --format '{{.Names}}' | grep -q "^geoserver$"; then
-        print_info "Container içi kontrol yapılıyor..."
-
-        if docker exec geoserver ls /opt/geoserver/webapps/geoserver/WEB-INF/lib/ 2>/dev/null | grep -qi "ojdbc"; then
-            print_info "✅ Oracle JDBC driver container'da mevcut"
-        else
-            print_error "❌ Oracle JDBC driver container'da bulunamadı"
-            print_info "   Docker image'ı yeniden oluşturun: ./manage.sh rebuild"
-        fi
-
-        if docker exec geoserver ls /opt/geoserver/webapps/geoserver/WEB-INF/lib/ 2>/dev/null | grep -qi "orai18n"; then
-            print_info "✅ Oracle i18n desteği container'da mevcut"
-        else
-            print_warning "⚠️  orai18n.jar container'da bulunamadı"
-        fi
-
-        if docker exec geoserver ls /opt/geoserver/webapps/geoserver/WEB-INF/lib/ 2>/dev/null | grep -qi "gt-jdbc-oracle"; then
-            print_info "✅ GeoServer Oracle eklentisi yüklü"
-        else
-            print_warning "⚠️  GeoServer Oracle eklentisi bulunamadı"
-            print_info "   COMMUNITY_EXTENSIONS=oracle-plugin ayarını kontrol edin"
-        fi
-    else
-        print_warning "GeoServer container'ı çalışmıyor."
-        print_info "Başlatmak için: ./manage.sh start"
-    fi
+    docker compose exec -T geoserver bash -ec '
+        lib="$CATALINA_HOME/webapps/geoserver/WEB-INF/lib"
+        for jar in ojdbc orai18n gt-jdbc-oracle; do
+            if ! compgen -G "$lib/$jar*.jar" >/dev/null; then
+                printf "Oracle kitaplığı eksik: %s\n" "$jar" >&2
+                exit 1
+            fi
+        done
+        printf "Oracle JDBC, i18n ve GeoServer Oracle eklentisi hazır.\n"
+    '
 }
 
 # Docker image'ı yeniden oluştur
 rebuild_image() {
     print_info "Docker image yeniden oluşturuluyor..."
-    docker compose build --no-cache geoserver
+    docker compose build geoserver
     print_info "Image başarıyla oluşturuldu!"
-    print_info "Yeniden başlatmak için: ./manage.sh restart"
+    print_info "Yeni imajı kullanmak için: ./manage.sh start"
 }
 
 # ECW kurulum talimatları
@@ -287,13 +303,13 @@ show_menu() {
 GeoServer Yönetim Script'i
 ================================
 Komutlar:
-  setup         - İlk kurulum (dizinleri oluştur)
+  setup         - İlk kurulum (dizinleri hazırla ve SELinux etiketlerini uygula)
   start         - GeoServer'ı başlat
   stop          - GeoServer'ı durdur
   restart       - GeoServer'ı yeniden başlat
   logs          - Logları göster
   status        - Durum bilgisi
-  clear-cache   - GeoWebCache temizle
+  clear-cache   - GeoWebCache temizleme talimatını göster
   backup        - Veri yedekle
   info          - Sistem bilgileri
   performance   - Performans ipuçları
@@ -310,10 +326,12 @@ EOF
 case "${1:-}" in
     setup)
         setup_directories
+        label_container_paths
         ;;
     start)
         setup_directories
-        start_geoserver
+        shift
+        start_geoserver "$@"
         ;;
     stop)
         stop_geoserver

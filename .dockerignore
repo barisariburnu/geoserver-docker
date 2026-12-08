@@ -1,0 +1,5 @@
+*
+!Dockerfile
+!nginx.conf
+!.coolify/
+!.coolify/nginx.Dockerfile
