@@ -21,6 +21,8 @@ Repo, digest ile sabitlenmiş GeoServer 2.28.6 taban imajını kullanır. Docker
 
 `GEOSERVER_DATA_ROOT` kalıcı verilerin host üzerindeki köküdür. Ayrı bir dosya sistemi kullanıyorsanız `GEOSERVER_DATA_MOUNT` alanına bağlama noktasını yazın. Yönetim betiği dizinleri oluşturmadan önce bağlama noktasını denetler. Docker imajlarının konumunu Docker Engine yönetir.
 
+[AI ajanı kurulum rehberi](AGENT_INSTALL.md), yeni bir sunucuda otomatik kurulum ve doğrulama adımlarını içerir.
+
 ## Dizinler
 
 | Dosya veya dizin | İşlev |
